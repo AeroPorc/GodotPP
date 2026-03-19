@@ -37,6 +37,7 @@ private:
     uint32_t next_input_sequence{0};
     netproto::InputSample input_history[netproto::kInputHistorySize]{};
     uint8_t input_history_count{0};
+    double input_send_elapsed_seconds{0.0};
 
     double ping_elapsed_seconds{0.0};
     uint32_t next_ping_id{0};

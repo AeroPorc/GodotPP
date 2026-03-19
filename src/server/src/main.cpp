@@ -51,9 +51,15 @@ int main() {
     uint8_t data_buf[1024];
 
     while (true) {
-        const int32_t bytes = net_socket_poll(socket, data_buf, sizeof(data_buf), sender_buf, sizeof(sender_buf));
+        bool processed_packet = false;
 
-        if (bytes > 0) {
+        while (true) {
+            const int32_t bytes = net_socket_poll(socket, data_buf, sizeof(data_buf), sender_buf, sizeof(sender_buf));
+            if (bytes <= 0) {
+                break;
+            }
+
+            processed_packet = true;
             std::string sender(sender_buf);
 
             if (bytes < 1) {
@@ -100,18 +106,12 @@ int main() {
 
                 const uint8_t count = std::min<uint8_t>(packet.count, netproto::kInputHistorySize);
                 uint8_t applied_count = 0;
-                uint8_t ignored_count = 0;
 
                 for (uint8_t i = 0; i < count; ++i) {
                     const netproto::InputSample &sample = packet.samples[i];
 
                     if (client_it->second.has_input_sequence &&
                         !is_strictly_newer(sample.sequence, client_it->second.last_input_sequence)) {
-                        ignored_count++;
-                        std::cout << "[Server][Input] IGNORE sender=" << sender
-                                  << " seq=" << sample.sequence
-                                  << " last=" << client_it->second.last_input_sequence
-                                  << " reason=stale_or_out_of_order" << std::endl;
                         continue;
                     }
 
@@ -133,18 +133,7 @@ int main() {
                         client_it->second.x += kInputStep;
                     }
 
-                    std::cout << "[Server][Input] APPLY sender=" << sender
-                              << " seq=" << sample.sequence
-                              << " keys=" << static_cast<int>(sample.keys)
-                              << " pos=(" << client_it->second.x << ", " << client_it->second.y << ")"
-                              << std::endl;
                 }
-
-                std::cout << "[Server][Input] Summary sender=" << sender
-                          << " packet_count=" << static_cast<int>(count)
-                          << " applied=" << static_cast<int>(applied_count)
-                          << " ignored=" << static_cast<int>(ignored_count)
-                          << std::endl;
 
                 if (applied_count > 0) {
                     netproto::SpawnPacket state_update{};
@@ -163,9 +152,6 @@ int main() {
                                         sizeof(state_for_recipient));
                     }
 
-                    std::cout << "[Server][Replicate] Broadcast state NetworkID=" << state_update.network_id
-                              << " pos=(" << state_update.x << ", " << state_update.y << ")"
-                              << std::endl;
                 }
             } else if (kind == netproto::PacketKind::Spawn) {
                 if (bytes < static_cast<int32_t>(sizeof(netproto::SpawnPacket))) {
@@ -260,7 +246,9 @@ int main() {
             }
         }
 
-        std::this_thread::sleep_for(16ms);
+        if (!processed_packet) {
+            std::this_thread::sleep_for(1ms);
+        }
     }
 
     net_socket_destroy(socket);

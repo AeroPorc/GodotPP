@@ -27,7 +27,7 @@ offset_bottom = 100.0
 text = "Not connected"
 
 [node name="LocalPlayer" type="Node2D" parent="." unique_id=1675273814]
-position = Vector2(472, 2)
+position = Vector2(662, 307)
 
 [node name="ColorRect" type="ColorRect" parent="LocalPlayer" unique_id=1783273224]
 offset_left = -21.0

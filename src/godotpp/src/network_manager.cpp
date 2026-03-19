@@ -9,6 +9,7 @@
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/node_path.hpp>
 #include <godot_cpp/variant/string.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
@@ -63,7 +64,12 @@ void NetworkManager::_process(double delta) {
             }
         }
 
-        send_input_history();
+        input_send_elapsed_seconds += delta;
+        constexpr double kInputSendIntervalSeconds = 1.0 / 60.0;
+        while (input_send_elapsed_seconds >= kInputSendIntervalSeconds) {
+            input_send_elapsed_seconds -= kInputSendIntervalSeconds;
+            send_input_history();
+        }
 
         ping_elapsed_seconds += delta;
         if (ping_elapsed_seconds >= 1.0) {
@@ -95,6 +101,7 @@ void NetworkManager::connect_to_server(const String& address) {
     next_ping_id = 0;
     next_input_sequence = 0;
     input_history_count = 0;
+    input_send_elapsed_seconds = 0.0;
     local_network_id = 0;
     pending_local_spawn = false;
     local_spawn_nonce = 0;
@@ -180,6 +187,7 @@ void NetworkManager::disconnect_from_server() {
     pending_local_spawn = false;
     spawn_retry_elapsed_seconds = 0.0;
     input_history_count = 0;
+    input_send_elapsed_seconds = 0.0;
     UtilityFunctions::print("[NetworkManager] Disconnected from server");
 }
 
@@ -227,13 +235,15 @@ void NetworkManager::send_input_history() {
     }
     next_input_sequence++;
 
-    netproto::InputHistoryPacket packet;
+    netproto::InputHistoryPacket packet{};
     packet.kind = netproto::PacketKind::InputHistory;
-    packet.count = input_history_count;
+    constexpr uint8_t kInputsPerPacket = 5;
+    const uint8_t samples_to_send = std::min<uint8_t>(input_history_count, kInputsPerPacket);
+    packet.count = samples_to_send;
 
     const uint32_t newest_sequence = next_input_sequence - 1;
-    const uint32_t oldest_sequence = newest_sequence - (input_history_count - 1);
-    for (uint8_t i = 0; i < input_history_count; ++i) {
+    const uint32_t oldest_sequence = newest_sequence - (samples_to_send - 1);
+    for (uint8_t i = 0; i < samples_to_send; ++i) {
         const uint32_t seq = oldest_sequence + i;
         packet.samples[i] = input_history[seq % netproto::kInputHistorySize];
     }
@@ -263,7 +273,7 @@ void NetworkManager::poll_network() {
         return;
     }
 
-    constexpr int kMaxPacketsPerFrame = 64;
+    constexpr int kMaxPacketsPerFrame = 256;
     for (int i = 0; i < kMaxPacketsPerFrame; ++i) {
         int32_t bytes_received = net_socket_poll(socket, receive_buffer,
                                                  sizeof(receive_buffer),
