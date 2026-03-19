@@ -6,6 +6,9 @@
 #include <godot_cpp/variant/vector2.hpp>
 #include <unordered_map>
 #include <cstdint>
+#include <string>
+
+#include "../../common/network_protocol.h"
 
 struct GameSocket;
 
@@ -19,14 +22,33 @@ private:
     std::unordered_map<uint32_t, Node*> network_to_node;
 
     bool is_connected;
+    std::string server_address;
 
     uint8_t receive_buffer[1024];
     char sender_buffer[64];
 
     Node* local_actor{nullptr};
     uint32_t local_network_id{0};
+    uint32_t local_spawn_nonce{0};
     bool pending_local_spawn{false};
     Vector2 local_spawn_position{0.0f, 0.0f};
+    double spawn_retry_elapsed_seconds{0.0};
+
+    uint32_t next_input_sequence{0};
+    netproto::InputSample input_history[netproto::kInputHistorySize]{};
+    uint8_t input_history_count{0};
+
+    double ping_elapsed_seconds{0.0};
+    uint32_t next_ping_id{0};
+    uint64_t last_rtt_ms{0};
+    bool has_rtt_sample{false};
+
+    static uint64_t now_ms();
+    uint8_t collect_input_keys() const;
+    void send_spawn_request();
+    void send_input_history();
+    void send_ping();
+    void handle_ping_response(const uint8_t* data, int32_t size);
 
 protected:
     static void _bind_methods();
@@ -44,9 +66,11 @@ public:
 
     void poll_network();
     void handle_spawn_packet(const uint8_t* data, int32_t size);
+
+    int64_t get_last_rtt_ms() const;
+    bool get_is_connected() const;
 };
 
 }
 
 #endif
-
