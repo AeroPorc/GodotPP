@@ -15,6 +15,11 @@
 
 using namespace godot;
 
+double NetworkManager::now_seconds() {
+    const auto now = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(now.time_since_epoch()).count();
+}
+
 void NetworkManager::_bind_methods() {
     ClassDB::bind_method(D_METHOD("connect_to_server", "address"), &NetworkManager::connect_to_server);
     ClassDB::bind_method(D_METHOD("disconnect_from_server"), &NetworkManager::disconnect_from_server);
@@ -55,6 +60,7 @@ void NetworkManager::_ready() {
 void NetworkManager::_process(double delta) {
     if (is_connected && socket) {
         poll_network();
+        interpolate_remote_actors();
 
         if (pending_local_spawn && local_network_id == 0) {
             spawn_retry_elapsed_seconds += delta;
@@ -182,6 +188,8 @@ void NetworkManager::disconnect_from_server() {
     is_connected = false;
     server_address.clear();
     network_to_node.clear();
+    remote_snapshot_history.clear();
+    interpolation_ready_logged.clear();
     local_network_id = 0;
     local_spawn_nonce = 0;
     pending_local_spawn = false;
@@ -217,12 +225,42 @@ uint8_t NetworkManager::collect_input_keys() const {
     return keys;
 }
 
+void NetworkManager::apply_local_input(uint8_t keys) {
+    if (!local_actor || local_network_id == 0) {
+        return;
+    }
+
+    auto node2d = Object::cast_to<Node2D>(local_actor);
+    if (!node2d) {
+        return;
+    }
+
+    constexpr float kInputStep = 2.0f;
+    Vector2 position = node2d->get_position();
+
+    if ((keys & netproto::InputUp) != 0) {
+        position.y -= kInputStep;
+    }
+    if ((keys & netproto::InputDown) != 0) {
+        position.y += kInputStep;
+    }
+    if ((keys & netproto::InputLeft) != 0) {
+        position.x -= kInputStep;
+    }
+    if ((keys & netproto::InputRight) != 0) {
+        position.x += kInputStep;
+    }
+
+    node2d->set_position(position);
+}
+
 void NetworkManager::send_input_history() {
     if (!socket || server_address.empty()) {
         return;
     }
 
     const uint8_t keys = collect_input_keys();
+    apply_local_input(keys);
     const uint32_t slot = next_input_sequence % netproto::kInputHistorySize;
 
     input_history[slot].sequence = next_input_sequence;
@@ -347,6 +385,8 @@ void NetworkManager::handle_spawn_packet(const uint8_t* data, int32_t size) {
         auto existing_local_it = network_to_node.find(spawn.network_id);
         if (existing_local_it != network_to_node.end() && existing_local_it->second != local_actor) {
             existing_local_it->second->queue_free();
+            remote_snapshot_history.erase(spawn.network_id);
+            interpolation_ready_logged.erase(spawn.network_id);
         }
 
         if (Node2D* node2d = Object::cast_to<Node2D>(local_actor)) {
@@ -362,8 +402,14 @@ void NetworkManager::handle_spawn_packet(const uint8_t* data, int32_t size) {
 
     auto it = network_to_node.find(spawn.network_id);
     if (it != network_to_node.end()) {
+        if (spawn.network_id == local_network_id && local_network_id != 0) {
+            return;
+        }
+
+        push_remote_snapshot(spawn.network_id, Vector2(spawn.x, spawn.y));
         if (Node2D* node2d = Object::cast_to<Node2D>(it->second)) {
-            node2d->set_position(Vector2(spawn.x, spawn.y));
+            const auto& history = remote_snapshot_history[spawn.network_id];
+            node2d->set_position(history.snapshots[history.count - 1].position);
         }
         return;
     }
@@ -391,6 +437,7 @@ void NetworkManager::handle_spawn_packet(const uint8_t* data, int32_t size) {
         add_child(new_entity);
     }
     network_to_node[spawn.network_id] = new_entity;
+    push_remote_snapshot(spawn.network_id, Vector2(spawn.x, spawn.y));
 
     UtilityFunctions::print("[NetworkManager] + Spawned remote entity ID=", spawn.network_id);
 }
@@ -411,3 +458,69 @@ int64_t NetworkManager::get_last_rtt_ms() const {
 bool NetworkManager::get_is_connected() const {
     return is_connected;
 }
+
+void NetworkManager::push_remote_snapshot(uint32_t network_id, const Vector2& position) {
+    if (network_id == local_network_id && local_network_id != 0) {
+        return;
+    }
+
+    RemoteSnapshotHistory& history = remote_snapshot_history[network_id];
+    const RemoteSnapshot snapshot{position, now_seconds()};
+
+    if (history.count < history.snapshots.size()) {
+        history.snapshots[history.count++] = snapshot;
+        if (history.count == history.snapshots.size() && interpolation_ready_logged.insert(network_id).second)
+        {
+            UtilityFunctions::print("[NetworkManager] Interpolation active for remote ID=", static_cast<int64_t>(network_id)," (3 snapshots ready)");
+        }
+        return;
+    }
+
+    for (size_t i = 1; i < history.snapshots.size(); ++i) {
+        history.snapshots[i - 1] = history.snapshots[i];
+    }
+    history.snapshots.back() = snapshot;
+}
+
+void NetworkManager::interpolate_remote_actors() {
+    const double target_time = now_seconds() - interpolation_back_time_seconds;
+
+    for (const auto& [network_id, node] : network_to_node) {
+        if (!node || network_id == local_network_id)
+        {
+            continue;
+        }
+
+        auto history_it = remote_snapshot_history.find(network_id);
+        if (history_it == remote_snapshot_history.end()) {
+            continue;
+        }
+
+        const RemoteSnapshotHistory& history = history_it->second;
+        if (history.count == 0) {
+            continue;
+        }
+
+        Vector2 output_position = history.snapshots[history.count - 1].position;
+        if (history.count == 3) {
+            const RemoteSnapshot* older = &history.snapshots[1];
+            const RemoteSnapshot* newer = &history.snapshots[2];
+
+            if (target_time <= history.snapshots[1].received_at_seconds) {
+                older = &history.snapshots[0];
+                newer = &history.snapshots[1];
+            }
+
+            const double duration = newer->received_at_seconds - older->received_at_seconds;
+            if (duration > 0.0) {
+                const float alpha = Math::clamp(static_cast<float>((target_time - older->received_at_seconds) / duration), 0.0f, 1.0f);
+                output_position = older->position + (newer->position - older->position) * alpha;
+            }
+        }
+
+        if (Node2D* node2d = Object::cast_to<Node2D>(node)) {
+            node2d->set_position(output_position);
+        }
+    }
+}
+

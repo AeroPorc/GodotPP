@@ -4,7 +4,9 @@
 #include <godot_cpp/classes/node.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/variant/vector2.hpp>
+#include <array>
 #include <unordered_map>
+#include <unordered_set>
 #include <cstdint>
 #include <string>
 
@@ -14,12 +16,24 @@ struct GameSocket;
 
 namespace godot {
 
+struct RemoteSnapshot {
+    Vector2 position{0.0f, 0.0f};
+    double received_at_seconds{0.0};
+};
+
+struct RemoteSnapshotHistory {
+    std::array<RemoteSnapshot, 3> snapshots{};
+    uint8_t count{0};
+};
+
 class NetworkManager : public Node {
     GDCLASS(NetworkManager, Node)
 
 private:
     GameSocket* socket;
     std::unordered_map<uint32_t, Node*> network_to_node;
+    std::unordered_map<uint32_t, RemoteSnapshotHistory> remote_snapshot_history;
+    std::unordered_set<uint32_t> interpolation_ready_logged;
 
     bool is_connected;
     std::string server_address;
@@ -33,6 +47,7 @@ private:
     bool pending_local_spawn{false};
     Vector2 local_spawn_position{0.0f, 0.0f};
     double spawn_retry_elapsed_seconds{0.0};
+    double interpolation_back_time_seconds{0.05};
 
     uint32_t next_input_sequence{0};
     netproto::InputSample input_history[netproto::kInputHistorySize]{};
@@ -45,11 +60,15 @@ private:
     bool has_rtt_sample{false};
 
     static uint64_t now_ms();
+    static double now_seconds();
     uint8_t collect_input_keys() const;
+    void apply_local_input(uint8_t keys);
     void send_spawn_request();
     void send_input_history();
     void send_ping();
     void handle_ping_response(const uint8_t* data, int32_t size);
+    void push_remote_snapshot(uint32_t network_id, const Vector2& position);
+    void interpolate_remote_actors();
 
 protected:
     static void _bind_methods();
