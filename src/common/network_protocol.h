@@ -39,6 +39,8 @@ struct SpawnPacket {
     uint32_t type_id{type::kPlayer};
     uint32_t network_id{0};
     uint32_t spawn_request_nonce{0};
+    uint32_t last_processed_input_sequence{0};
+    uint8_t has_last_processed_input_sequence{0};
     float x{0.0f};
     float y{0.0f};
 };

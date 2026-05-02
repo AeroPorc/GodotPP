@@ -2,6 +2,9 @@
 
 [ext_resource type="Script" uid="uid://bfnsr5witgym0" path="res://scenes/network_test.gd" id="2_script"]
 
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_1"]
+size = Vector2(40, 40)
+
 [node name="NetworkTest" type="Node2D" unique_id=1318537681]
 script = ExtResource("2_script")
 
@@ -26,8 +29,11 @@ offset_right = 400.0
 offset_bottom = 100.0
 text = "Not connected"
 
-[node name="LocalPlayer" type="Node2D" parent="." unique_id=1675273814]
+[node name="LocalPlayer" type="CharacterBody2D" parent="." unique_id=1675273814]
 position = Vector2(662, 307)
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="LocalPlayer" unique_id=552987341]
+shape = SubResource("RectangleShape2D_1")
 
 [node name="ColorRect" type="ColorRect" parent="LocalPlayer" unique_id=1783273224]
 offset_left = -21.0

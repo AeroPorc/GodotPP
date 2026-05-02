@@ -53,6 +53,8 @@ private:
     netproto::InputSample input_history[netproto::kInputHistorySize]{};
     uint8_t input_history_count{0};
     double input_send_elapsed_seconds{0.0};
+    uint32_t last_server_ack_sequence{0};
+    bool has_server_ack_sequence{false};
 
     double ping_elapsed_seconds{0.0};
     uint32_t next_ping_id{0};
@@ -62,7 +64,9 @@ private:
     static uint64_t now_ms();
     static double now_seconds();
     uint8_t collect_input_keys() const;
+    Vector2 apply_input_to_position(const Vector2& start_position, uint8_t keys) const;
     void apply_local_input(uint8_t keys);
+    void reconcile_local_actor(const netproto::SpawnPacket& spawn);
     void send_spawn_request();
     void send_input_history();
     void send_ping();
@@ -79,6 +83,7 @@ public:
 
     void _ready() override;
     void _process(double delta) override;
+    void _physics_process(double delta) override;
 
     void connect_to_server(const String& address);
     void disconnect_from_server();

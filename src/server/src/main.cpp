@@ -140,6 +140,8 @@ int main() {
                     state_update.kind = netproto::PacketKind::Spawn;
                     state_update.type_id = netproto::type::kPlayer;
                     state_update.network_id = client_it->second.network_id;
+                    state_update.last_processed_input_sequence = client_it->second.last_input_sequence;
+                    state_update.has_last_processed_input_sequence = client_it->second.has_input_sequence ? 1 : 0;
                     state_update.x = client_it->second.x;
                     state_update.y = client_it->second.y;
 
@@ -147,6 +149,8 @@ int main() {
                         netproto::SpawnPacket state_for_recipient = state_update;
                         state_for_recipient.spawn_request_nonce =
                             (addr == sender) ? client_it->second.spawn_request_nonce : 0;
+                        state_for_recipient.has_last_processed_input_sequence =
+                            (addr == sender) ? state_update.has_last_processed_input_sequence : 0;
                         net_socket_send(socket, addr.c_str(),
                                         reinterpret_cast<const uint8_t *>(&state_for_recipient),
                                         sizeof(state_for_recipient));
@@ -186,6 +190,7 @@ int main() {
                         spawn.type_id = netproto::type::kPlayer;
                         spawn.network_id = existing_ctx.network_id;
                         spawn.spawn_request_nonce = 0;
+                        spawn.has_last_processed_input_sequence = 0;
                         spawn.x = existing_ctx.x;
                         spawn.y = existing_ctx.y;
 
@@ -203,6 +208,7 @@ int main() {
                     new_spawn.kind = netproto::PacketKind::Spawn;
                     new_spawn.type_id = netproto::type::kPlayer;
                     new_spawn.network_id = ctx.network_id;
+                    new_spawn.has_last_processed_input_sequence = 0;
                     new_spawn.x = ctx.x;
                     new_spawn.y = ctx.y;
 
@@ -230,6 +236,8 @@ int main() {
                         state_update.kind = netproto::PacketKind::Spawn;
                         state_update.type_id = netproto::type::kPlayer;
                         state_update.network_id = existing->second.network_id;
+                        state_update.last_processed_input_sequence = existing->second.last_input_sequence;
+                        state_update.has_last_processed_input_sequence = existing->second.has_input_sequence ? 1 : 0;
                         state_update.x = existing->second.x;
                         state_update.y = existing->second.y;
 
@@ -237,6 +245,8 @@ int main() {
                             netproto::SpawnPacket state_for_recipient = state_update;
                             state_for_recipient.spawn_request_nonce =
                                 (addr == sender) ? existing->second.spawn_request_nonce : 0;
+                            state_for_recipient.has_last_processed_input_sequence =
+                                (addr == sender) ? state_update.has_last_processed_input_sequence : 0;
                             net_socket_send(socket, addr.c_str(),
                                             reinterpret_cast<const uint8_t *>(&state_for_recipient),
                                             sizeof(state_for_recipient));

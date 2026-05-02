@@ -5,6 +5,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/classes/node2d.hpp>
+#include <godot_cpp/classes/character_body2d.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/node_path.hpp>
@@ -62,26 +63,32 @@ void NetworkManager::_process(double delta) {
         poll_network();
         interpolate_remote_actors();
 
-        if (pending_local_spawn && local_network_id == 0) {
-            spawn_retry_elapsed_seconds += delta;
-            if (spawn_retry_elapsed_seconds >= 0.25) {
-                spawn_retry_elapsed_seconds = 0.0;
-                send_spawn_request();
-            }
-        }
-
-        input_send_elapsed_seconds += delta;
-        constexpr double kInputSendIntervalSeconds = 1.0 / 60.0;
-        while (input_send_elapsed_seconds >= kInputSendIntervalSeconds) {
-            input_send_elapsed_seconds -= kInputSendIntervalSeconds;
-            send_input_history();
-        }
-
         ping_elapsed_seconds += delta;
         if (ping_elapsed_seconds >= 1.0) {
             ping_elapsed_seconds = 0.0;
             send_ping();
         }
+    }
+}
+
+void NetworkManager::_physics_process(double delta) {
+    if (!is_connected || !socket) {
+        return;
+    }
+
+    if (pending_local_spawn && local_network_id == 0) {
+        spawn_retry_elapsed_seconds += delta;
+        if (spawn_retry_elapsed_seconds >= 0.25) {
+            spawn_retry_elapsed_seconds = 0.0;
+            send_spawn_request();
+        }
+    }
+
+    input_send_elapsed_seconds += delta;
+    constexpr double kInputSendIntervalSeconds = 1.0 / 60.0;
+    while (input_send_elapsed_seconds >= kInputSendIntervalSeconds) {
+        input_send_elapsed_seconds -= kInputSendIntervalSeconds;
+        send_input_history();
     }
 }
 
@@ -108,6 +115,8 @@ void NetworkManager::connect_to_server(const String& address) {
     next_input_sequence = 0;
     input_history_count = 0;
     input_send_elapsed_seconds = 0.0;
+    has_server_ack_sequence = false;
+    last_server_ack_sequence = 0;
     local_network_id = 0;
     pending_local_spawn = false;
     local_spawn_nonce = 0;
@@ -196,6 +205,8 @@ void NetworkManager::disconnect_from_server() {
     spawn_retry_elapsed_seconds = 0.0;
     input_history_count = 0;
     input_send_elapsed_seconds = 0.0;
+    has_server_ack_sequence = false;
+    last_server_ack_sequence = 0;
     UtilityFunctions::print("[NetworkManager] Disconnected from server");
 }
 
@@ -230,13 +241,41 @@ void NetworkManager::apply_local_input(uint8_t keys) {
         return;
     }
 
+    if (auto* body = Object::cast_to<CharacterBody2D>(local_actor)) {
+        constexpr float kLocalTickRate = 60.0f;
+        constexpr float kInputStep = 2.0f;
+        constexpr float kPlayerSpeed = kInputStep * kLocalTickRate;
+
+        Vector2 direction(0.0f, 0.0f);
+        if ((keys & netproto::InputUp) != 0) {
+            direction.y -= 1.0f;
+        }
+        if ((keys & netproto::InputDown) != 0) {
+            direction.y += 1.0f;
+        }
+        if ((keys & netproto::InputLeft) != 0) {
+            direction.x -= 1.0f;
+        }
+        if ((keys & netproto::InputRight) != 0) {
+            direction.x += 1.0f;
+        }
+
+        body->set_velocity(direction * kPlayerSpeed);
+        body->move_and_slide();
+        return;
+    }
+
     auto node2d = Object::cast_to<Node2D>(local_actor);
     if (!node2d) {
         return;
     }
 
+    node2d->set_position(apply_input_to_position(node2d->get_position(), keys));
+}
+
+Vector2 NetworkManager::apply_input_to_position(const Vector2& start_position, uint8_t keys) const {
     constexpr float kInputStep = 2.0f;
-    Vector2 position = node2d->get_position();
+    Vector2 position = start_position;
 
     if ((keys & netproto::InputUp) != 0) {
         position.y -= kInputStep;
@@ -251,7 +290,52 @@ void NetworkManager::apply_local_input(uint8_t keys) {
         position.x += kInputStep;
     }
 
-    node2d->set_position(position);
+    return position;
+}
+
+void NetworkManager::reconcile_local_actor(const netproto::SpawnPacket& spawn) {
+    if (!local_actor || spawn.network_id != local_network_id || local_network_id == 0) {
+        return;
+    }
+
+    Node2D* node2d = Object::cast_to<Node2D>(local_actor);
+    if (!node2d) {
+        return;
+    }
+
+    Vector2 reconciled_position(spawn.x, spawn.y);
+
+    if (spawn.has_last_processed_input_sequence != 0) {
+        last_server_ack_sequence = spawn.last_processed_input_sequence;
+        has_server_ack_sequence = true;
+    }
+
+    if (has_server_ack_sequence && input_history_count > 0) {
+        const uint32_t oldest_available_sequence = next_input_sequence - input_history_count;
+        uint32_t replay_sequence = last_server_ack_sequence + 1;
+        if (replay_sequence < oldest_available_sequence) {
+            replay_sequence = oldest_available_sequence;
+        }
+
+        for (uint32_t seq = replay_sequence; seq < next_input_sequence; ++seq) {
+            const netproto::InputSample& sample = input_history[seq % netproto::kInputHistorySize];
+            reconciled_position = apply_input_to_position(reconciled_position, sample.keys);
+        }
+    }
+
+    const Vector2 current_position = node2d->get_position();
+    const float correction_error = current_position.distance_to(reconciled_position);
+    if (correction_error > 24.0f) {
+        node2d->set_position(reconciled_position);
+        if (auto* body = Object::cast_to<CharacterBody2D>(local_actor)) {
+            body->set_velocity(Vector2(0.0f, 0.0f));
+        }
+        return;
+    }
+
+    if (correction_error > 0.01f) {
+        node2d->set_position(current_position.lerp(reconciled_position, 0.5f));
+    }
 }
 
 void NetworkManager::send_input_history() {
@@ -391,10 +475,15 @@ void NetworkManager::handle_spawn_packet(const uint8_t* data, int32_t size) {
 
         if (Node2D* node2d = Object::cast_to<Node2D>(local_actor)) {
             node2d->set_position(Vector2(spawn.x, spawn.y));
+            if (auto* body = Object::cast_to<CharacterBody2D>(local_actor)) {
+                body->set_velocity(Vector2(0.0f, 0.0f));
+            }
         }
         local_network_id = spawn.network_id;
         network_to_node[spawn.network_id] = local_actor;
         pending_local_spawn = false;
+        has_server_ack_sequence = false;
+        last_server_ack_sequence = 0;
         UtilityFunctions::print("[NetworkManager] + Local actor bound to ID=", spawn.network_id,
                                 " using nonce=", static_cast<int64_t>(local_spawn_nonce));
         return;
@@ -403,13 +492,16 @@ void NetworkManager::handle_spawn_packet(const uint8_t* data, int32_t size) {
     auto it = network_to_node.find(spawn.network_id);
     if (it != network_to_node.end()) {
         if (spawn.network_id == local_network_id && local_network_id != 0) {
+            reconcile_local_actor(spawn);
             return;
         }
 
         push_remote_snapshot(spawn.network_id, Vector2(spawn.x, spawn.y));
         if (Node2D* node2d = Object::cast_to<Node2D>(it->second)) {
             const auto& history = remote_snapshot_history[spawn.network_id];
-            node2d->set_position(history.snapshots[history.count - 1].position);
+            if (history.count < 3) {
+                node2d->set_position(history.snapshots[history.count - 1].position);
+            }
         }
         return;
     }
